@@ -2,6 +2,7 @@ import express from 'express';
 
 import { config } from './config.js';
 import { healthCheck, query, withTransaction } from './db.js';
+import { migrate } from './migrate.js';
 import { hashPassword, verifyPassword } from './passwords.js';
 import {
   createSession,
@@ -390,14 +391,28 @@ app.use((error, req, res, next) => {
 // ---------------------------------------------------------------------------
 // Startup
 // ---------------------------------------------------------------------------
-if (process.env.NODE_ENV !== 'test') {
+async function start() {
+  // Apply the idempotent schema before accepting traffic. Railway's Postgres
+  // is only reachable on the private network, so the service migrates itself
+  // on boot instead of needing an external migration step.
+  try {
+    await migrate();
+    console.log('Schema ready.');
+  } catch (error) {
+    console.error('Schema migration failed on startup:', error);
+    process.exit(1);
+  }
+
   const server = app.listen(config.port, '0.0.0.0', () => {
     console.log(`Auth backend listening on port ${config.port}`);
   });
 
   // Give sessions a chance to expire even with no traffic.
   const purgeTimer = setInterval(
-    () => purgeExpiredSessions().catch((error) => console.error('session purge failed:', error)),
+    () =>
+      purgeExpiredSessions().catch((error) =>
+        console.error('session purge failed:', error),
+      ),
     6 * 60 * 60 * 1000,
   );
   purgeTimer.unref?.();
@@ -408,6 +423,10 @@ if (process.env.NODE_ENV !== 'test') {
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
+}
+
+if (process.env.NODE_ENV !== 'test') {
+  start();
 }
 
 export { app };
